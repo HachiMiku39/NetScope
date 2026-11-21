@@ -1,0 +1,24 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0"><dict>
+    <key>CFBundleName</key><string>NetScope</string>
+    <key>CFBundleDisplayName</key><string>NetScope</string>
+    <key>CFBundleIdentifier</key><string>org.netscope.desktop</string>
+    <key>CFBundleExecutable</key><string>NetScope</string>
+    <key>CFBundlePackageType</key><string>APPL</string>
+    <key>CFBundleShortVersionString</key><string>0.4.3</string>
+    <key>CFBundleVersion</key><string>8</string>
+    <key>CFBundleIconFile</key><string>AppIcon</string>
+    <key>LSMinimumSystemVersion</key><string>14.0</string>
+    <key>NSHighResolutionCapable</key><true/>
+    <key>NSPrincipalClass</key><string>NSApplication</string>
+    <key>NSLocationUsageDescription</key><string>macOS requires location access to read nearby Wi-Fi SSIDs, BSSIDs and country codes. NetScope does not store coordinates.</string>
+    <key>NSLocationWhenInUseUsageDescription</key><string>macOS requires location access to read nearby Wi-Fi SSIDs, BSSIDs and country codes. NetScope does not store coordinates.</string>
+    <key>NSLocalNetworkUsageDescription</key><string>Scan the selected subnet to identify devices, response times and common TCP services.</string>
+    <key>CFBundleDevelopmentRegion</key><string>en</string>
+    <key>CFBundleLocalizations</key><array><string>en</string><string>zh-Hans</string><string>zh-Hant</string><string>ja</string><string>ko</string><string>de</string><string>fr</string><string>es</string><string>pt-BR</string></array>
+    <key>NSAppTransportSecurity</key><dict>
+        <key>NSAllowsLocalNetworking</key><true/>
+        <key>NSAllowsArbitraryLoadsInWebContent</key><true/>
+    </dict>
+</dict></plist>

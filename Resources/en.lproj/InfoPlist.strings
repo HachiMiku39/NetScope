@@ -1,0 +1,4 @@
+"CFBundleDisplayName" = "NetScope";
+"NSLocationUsageDescription" = "Allow location access to read SSID, BSSID and country codes. Coordinates are not stored.";
+"NSLocationWhenInUseUsageDescription" = "Allow location access to read SSID, BSSID and country codes. Coordinates are not stored.";
+"NSLocalNetworkUsageDescription" = "Scan the selected subnet to identify devices, response times and common TCP services.";

@@ -1,0 +1,4 @@
+"CFBundleDisplayName" = "NetScope";
+"NSLocationUsageDescription" = "SSID、BSSID、国コードを読むため位置情報を許可してください。座標は保存しません。";
+"NSLocationWhenInUseUsageDescription" = "SSID、BSSID、国コードを読むため位置情報を許可してください。座標は保存しません。";
+"NSLocalNetworkUsageDescription" = "選択したサブネットをスキャンし、デバイス、応答時間、TCPサービスを検出。";

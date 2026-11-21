@@ -1,0 +1,4 @@
+"CFBundleDisplayName" = "NetScope";
+"NSLocationUsageDescription" = "Permita localização para ler SSID, BSSID e país. As coordenadas não são armazenadas.";
+"NSLocationWhenInUseUsageDescription" = "Permita localização para ler SSID, BSSID e país. As coordenadas não são armazenadas.";
+"NSLocalNetworkUsageDescription" = "Verificar a sub-rede escolhida para detectar dispositivos, tempos de resposta e serviços TCP.";

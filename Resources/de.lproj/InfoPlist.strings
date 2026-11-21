@@ -1,0 +1,4 @@
+"CFBundleDisplayName" = "NetScope";
+"NSLocationUsageDescription" = "Standortzugriff erlauben, um SSID, BSSID und Ländercodes zu lesen. Koordinaten werden nicht gespeichert.";
+"NSLocationWhenInUseUsageDescription" = "Standortzugriff erlauben, um SSID, BSSID und Ländercodes zu lesen. Koordinaten werden nicht gespeichert.";
+"NSLocalNetworkUsageDescription" = "Gewähltes Subnetz nach Geräten, Antwortzeiten und TCP-Diensten scannen.";

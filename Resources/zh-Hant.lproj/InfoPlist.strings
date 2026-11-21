@@ -1,0 +1,4 @@
+"CFBundleDisplayName" = "NetScope";
+"NSLocationUsageDescription" = "讀取 SSID、BSSID 和國別碼需要定位權限。NetScope 不儲存座標。";
+"NSLocationWhenInUseUsageDescription" = "讀取 SSID、BSSID 和國別碼需要定位權限。NetScope 不儲存座標。";
+"NSLocalNetworkUsageDescription" = "掃描選定網段以識別裝置、回應時間與常用 TCP 服務。";
