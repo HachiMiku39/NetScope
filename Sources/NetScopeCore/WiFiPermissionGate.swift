@@ -21,7 +21,9 @@ public enum WiFiPermissionGate {
 
         public init(_ intent: Intent) { intents = [intent] }
         public var isNeeded: Bool { !intents.isEmpty }
-        public var wantsScan: Bool { intents.contains(.manualScan) || intents.contains(.automaticScan) }
+        public var wantsManualScan: Bool { intents.contains(.manualScan) }
+        public var wantsAutomaticScan: Bool { intents.contains(.automaticScan) }
+        public var wantsScan: Bool { wantsManualScan || wantsAutomaticScan }
 
         public mutating func add(_ intent: Intent) { intents.insert(intent) }
         public mutating func cancelAutomaticScan() { intents.remove(.automaticScan) }

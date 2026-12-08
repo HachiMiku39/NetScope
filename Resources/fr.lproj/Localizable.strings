@@ -496,3 +496,6 @@
 "隐藏输入" = "Masquer la saisie";
 "首次使用可点击更新，或离线导入 IEEE CSV。只有更新时访问 IEEE；扫描数据不会上传。随机 MAC 不推断厂商。" = "Actualisez depuis IEEE ou importez hors ligne. Les analyses ne sont jamais envoyées ; une MAC aléatoire n’identifie pas le fabricant.";
 "The Wi-Fi gateway could not be verified. Scan again or enter the router address manually." = "Impossible de vérifier la passerelle Wi-Fi. Relancez l’analyse ou saisissez manuellement l’adresse du routeur.";
+"Auto refresh" = "Actualisation auto";
+"Refresh interval" = "Intervalle d’actualisation";
+"%@ s" = "%@ s";

@@ -144,6 +144,18 @@ final class AsyncProbeTests: XCTestCase {
         let closed = await TCPProbe.probe(ip: "127.0.0.1", port: port)
         XCTAssertTrue(closed.responded); XCTAssertFalse(closed.open)
     }
+    func testConcurrentOpenProbesShareAQueueWithoutLosingResults() async throws {
+        let (fd, port) = try listeningSocket()
+        defer { close(fd) }
+        let results = await withTaskGroup(of: TCPResult.self) { group in
+            for _ in 0..<8 {
+                group.addTask { await TCPProbe.probe(ip: "127.0.0.1", port: port, timeout: 2) }
+            }
+            return await group.reduce(into: []) { results, result in results.append(result) }
+        }
+        XCTAssertEqual(results.count, 8)
+        XCTAssertTrue(results.allSatisfy { $0.responded && $0.open })
+    }
     func testFullLoopbackScanAndProgress() async throws {
         let (fd, port) = try listeningSocket()
         defer { close(fd) }

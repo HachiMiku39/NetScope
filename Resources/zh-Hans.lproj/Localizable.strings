@@ -496,3 +496,6 @@
 "隐藏输入" = "隐藏输入";
 "首次使用可点击更新，或离线导入 IEEE CSV。只有更新时访问 IEEE；扫描数据不会上传。随机 MAC 不推断厂商。" = "首次使用可点击更新，或离线导入 IEEE CSV。只有更新时访问 IEEE；扫描数据不会上传。随机 MAC 不推断厂商。";
 "The Wi-Fi gateway could not be verified. Scan again or enter the router address manually." = "无法确认当前 Wi-Fi 网关。请重新扫描，或手动输入路由器地址。";
+"Auto refresh" = "自动刷新";
+"Refresh interval" = "刷新间隔";
+"%@ s" = "%@ 秒";

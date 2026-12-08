@@ -1,6 +1,9 @@
 import Foundation
 
 public struct LANDevice: Identifiable, Codable, Hashable, Sendable {
+    private static let portNames: [UInt16: String] = [
+        22: "SSH", 23: "Telnet", 80: "HTTP", 443: "HTTPS", 445: "SMB", 548: "AFP", 3389: "RDP", 8080: "HTTP-alt"
+    ]
     public var id: String { ip }
     public var ip: String
     public var hostname: String?
@@ -19,7 +22,7 @@ public struct LANDevice: Identifiable, Codable, Hashable, Sendable {
     }
     public var serviceLabels: String {
         openPorts.map { port in
-            let name: String? = [22: "SSH", 23: "Telnet", 80: "HTTP", 443: "HTTPS", 445: "SMB", 548: "AFP", 3389: "RDP", 8080: "HTTP-alt"][Int(port)]
+            let name = Self.portNames[port]
             return name.map { "\($0):\(port)" } ?? String(port)
         }.joined(separator: " · ")
     }

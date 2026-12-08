@@ -47,10 +47,29 @@ final class WiFiPermissionTests: XCTestCase {
         mixed.add(.permissionOnly)
         mixed.cancelAutomaticScan()
         XCTAssertTrue(mixed.wantsScan)
+        XCTAssertTrue(mixed.wantsManualScan)
+        XCTAssertFalse(mixed.wantsAutomaticScan)
         mixed.cancelScans()
         XCTAssertFalse(mixed.wantsScan)
         XCTAssertTrue(mixed.isNeeded, "The separate request to grant access remains active")
         XCTAssertNotEqual(mixed.id, WiFiPermissionGate.Request(.manualScan).id)
+    }
+
+    func testRefreshCadenceOnlyAppliesToVisibleForegroundWirelessPage() {
+        let interval = WiFiRefreshInterval.balanced
+        XCTAssertEqual(WiFiRefreshInterval.allCases.map(\.rawValue), [10, 30, 60])
+        XCTAssertEqual(interval.whileVisible(enabled: true, onWirelessPage: true, appActive: true,
+                                            windowVisible: true, demo: false), .balanced)
+        XCTAssertNil(interval.whileVisible(enabled: false, onWirelessPage: true, appActive: true,
+                                          windowVisible: true, demo: false))
+        XCTAssertNil(interval.whileVisible(enabled: true, onWirelessPage: false, appActive: true,
+                                          windowVisible: true, demo: false))
+        XCTAssertNil(interval.whileVisible(enabled: true, onWirelessPage: true, appActive: false,
+                                          windowVisible: true, demo: false))
+        XCTAssertNil(interval.whileVisible(enabled: true, onWirelessPage: true, appActive: true,
+                                          windowVisible: false, demo: false))
+        XCTAssertNil(interval.whileVisible(enabled: true, onWirelessPage: true, appActive: true,
+                                          windowVisible: true, demo: true))
     }
 
     func testScanCompletionRequiresCurrentPermissionEvenIfTheDriverSucceeded() {

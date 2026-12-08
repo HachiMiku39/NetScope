@@ -13,12 +13,25 @@ enum Workspace: String, CaseIterable, Identifiable {
 
 @MainActor final class AppModel: NSObject, ObservableObject, CLLocationManagerDelegate {
     @Published var workspace: Workspace = .lan {
-        didSet { if oldValue != workspace { cancelManagementLookup() } }
+        didSet {
+            guard oldValue != workspace else { return }
+            cancelManagementLookup()
+            updateAutoRefresh()
+        }
     }
     @Published var rangeText = "192.168.1.0/24"
     @Published var interfaces = LocalInterface.all()
-    @Published var devices: [LANDevice] = []
-    @Published var networks: [WiFiNetwork] = []
+    @Published var devices: [LANDevice] = [] {
+        didSet { deviceFilterCache = nil }
+    }
+    @Published var networks: [WiFiNetwork] = [] {
+        didSet {
+            wirelessDataRevision &+= 1
+            networkFilterCache = nil
+            accessPointMACCache = nil
+        }
+    }
+    private(set) var wirelessDataRevision = 0
     @Published var selectedDevice: String?
     @Published var selectedNetwork: String? {
         didSet { if oldValue != selectedNetwork { cancelManagementLookup() } }
@@ -30,18 +43,33 @@ enum Workspace: String, CaseIterable, Identifiable {
     @Published var lanStatus = "准备就绪"
     @Published var wifiStatus = "等待扫描"
     @Published var message: String?
-    @Published var search = ""
-    @Published var bandFilter = "全部"
+    @Published var search = "" {
+        didSet {
+            if oldValue != search {
+                deviceFilterCache = nil
+                networkFilterCache = nil
+            }
+        }
+    }
+    @Published var bandFilter = "全部" {
+        didSet { if oldValue != bandFilter { networkFilterCache = nil } }
+    }
     @Published var chartBand: WiFiBand = .two
     @Published var chartDisplay = "Coverage"
     @Published var supportedBands: Set<WiFiBand> = []
-    @Published var supportedChannels: [WiFiBand: [Int]] = [:]
+    @Published var supportedChannels: [WiFiBand: [Int]] = [:] {
+        didSet { wirelessDataRevision &+= 1 }
+    }
     @Published var showWiFiInspector = false
-    @Published var widthFilter = "All"
+    @Published var widthFilter = "All" {
+        didSet { if oldValue != widthFilter { networkFilterCache = nil } }
+    }
     @Published var interfaceName = "—"
     @Published var wifiScannedAt: Date?
     @Published var history: [String: [SignalSample]] = [:]
     @Published private(set) var autoRefresh = false
+    @Published private(set) var wifiRefreshInterval = WiFiRefreshInterval(rawValue:
+        UserDefaults.standard.integer(forKey: "wifiRefreshInterval")) ?? .balanced
     @Published var resolveNames = true
     @Published var scanPorts = true
     @Published var concurrency = 32
@@ -69,12 +97,18 @@ enum Workspace: String, CaseIterable, Identifiable {
     private var locationCheck: Task<Void, Never>?
     private var locationTimeout: Task<Void, Never>?
     private var wifiPermissionInterrupted = false
-    private var activationObserver: NSObjectProtocol?
+    private var visibilityObserver: AnyCancellable?
+    private var automaticWiFiScan = false
+    private var deviceFilterCache: [LANDevice]?
+    private var networkFilterCache: (language: AppLanguage, networks: [WiFiNetwork])?
+    private var accessPointMACCache: Set<String>?
     private var vendorDB = VendorDatabase()
     private var lanTask: Task<Void, Never>?
     private var wifiTask: Task<Void, Never>?
     private var refreshTask: Task<Void, Never>?
     private var lanRun = UUID()
+    private var lastLANUpdate: ContinuousClock.Instant?
+    private var pendingLANDevices: [LANDevice] = []
     private var managementLookup: Task<Void, Never>?
     private let vendorDirectory: URL
 
@@ -86,9 +120,14 @@ enum Workspace: String, CaseIterable, Identifiable {
         appearance.applyAppearance()
         location.delegate = self
         locationStatus = location.authorizationStatus
-        activationObserver = NotificationCenter.default.addObserver(forName: NSApplication.didBecomeActiveNotification,
-            object: nil, queue: .main) { [weak self] _ in
-            Task { @MainActor in self?.refreshLocationAccess() }
+        let visibilityChanges = [NSApplication.didBecomeActiveNotification, NSApplication.didResignActiveNotification,
+            NSApplication.didHideNotification, NSApplication.didUnhideNotification,
+            NSWindow.didBecomeMainNotification, NSWindow.didMiniaturizeNotification, NSWindow.didDeminiaturizeNotification]
+        visibilityObserver = Publishers.MergeMany(visibilityChanges.map { NotificationCenter.default.publisher(for: $0) })
+            .receive(on: RunLoop.main).sink { [weak self] notification in
+                guard let self else { return }
+                if notification.name == NSApplication.didBecomeActiveNotification { self.refreshLocationAccess() }
+                self.updateAutoRefresh()
         }
         refreshLocationAccess()
         if let first = interfaces.first { rangeText = first.cidr }
@@ -104,13 +143,21 @@ enum Workspace: String, CaseIterable, Identifiable {
     }
 
     var filteredDevices: [LANDevice] {
+        if let deviceFilterCache { return deviceFilterCache }
         let items = devices.filter { search.isEmpty || [$0.ip, $0.hostname ?? "", $0.mac ?? "", $0.vendor ?? "", $0.serviceLabels].joined(separator: " ").localizedCaseInsensitiveContains(search) }
-        return items.sorted { ((try? IPv4($0.ip))?.value ?? 0) < ((try? IPv4($1.ip))?.value ?? 0) }
+        let sorted = items.map { (device: $0, address: (try? IPv4($0.ip))?.value ?? 0) }
+            .sorted { $0.address < $1.address }.map(\.device)
+        deviceFilterCache = sorted
+        return sorted
     }
     var filteredNetworks: [WiFiNetwork] {
-        networks.filter { (bandFilter == "全部" || $0.band.rawValue == bandFilter) && (widthFilter == "All" || $0.widthLabel == widthFilter) &&
+        let language = appearance.language
+        if let cached = networkFilterCache, cached.language == language { return cached.networks }
+        let filtered = networks.filter { (bandFilter == "全部" || $0.band.rawValue == bandFilter) && (widthFilter == "All" || $0.widthLabel == widthFilter) &&
             (search.isEmpty || [$0.displayName, $0.bssid ?? "", $0.vendor ?? "", $0.country ?? "", $0.model ?? ""].joined(separator: " ").localizedCaseInsensitiveContains(search)) }
             .sorted { ($0.rssi ?? -150) > ($1.rssi ?? -150) }
+        networkFilterCache = (language, filtered)
+        return filtered
     }
     var locationLabel: String {
         if locationServicesEnabled == false { return "系统定位服务已关闭" }
@@ -123,7 +170,11 @@ enum Workspace: String, CaseIterable, Identifiable {
     var pickedNetwork: WiFiNetwork? { filteredNetworks.first { $0.id == selectedNetwork } }
     func deviceRole(_ device: LANDevice) -> String {
         if confirmedAPs.contains(device) { return "AP / 路由器（确认）" }
-        if let mac = device.mac.flatMap(VendorDatabase.normalizedMAC), networks.contains(where: { $0.bssid.flatMap(VendorDatabase.normalizedMAC) == mac }) { return "AP（BSSID 匹配）" }
+        if let mac = device.mac.flatMap(VendorDatabase.normalizedMAC) {
+            let bssids = accessPointMACCache ?? Set(networks.compactMap { $0.bssid.flatMap(VendorDatabase.normalizedMAC) })
+            accessPointMACCache = bssids
+            if bssids.contains(mac) { return "AP（BSSID 匹配）" }
+        }
         if device.ip == gatewayIP || (demo && device.ip == "192.168.50.1") { return "当前网关" }
         return "设备"
     }
@@ -192,6 +243,7 @@ enum Workspace: String, CaseIterable, Identifiable {
         do {
             let range = try IPv4Range(rangeText)
             let run = UUID(); lanRun = run
+            lastLANUpdate = nil; pendingLANDevices.removeAll()
             confirmedAPs.beginScan(); gatewayIP = nil
             devices = []; selectedDevice = nil; completed = 0; total = range.count
             macImportStatus = nil
@@ -200,18 +252,15 @@ enum Workspace: String, CaseIterable, Identifiable {
             let names = resolveNames, workers = concurrency
             lanTask = Task { [weak self] in
                 async let gateway = ManagementAddress.currentGatewayIP()
-                let summary = await LANScanner.scan(range: range, ports: ports, resolveNames: names, concurrency: workers) { done, count, device in
+                let summary = await LANScanner.scan(range: range, ports: ports, resolveNames: names, concurrency: workers) { done, _, device in
                     await MainActor.run {
                         guard let self, self.lanRun == run else { return }
-                        self.completed = done; self.total = count
-                        if var device {
-                            device.vendor = self.vendorDB.vendor(for: device.mac)
-                            self.devices.append(device)
-                        }
+                        self.recordLANProgress(done, device: device)
                     }
                 }
                 let routeIP = await gateway
                 guard let self, self.lanRun == run else { return }
+                self.pendingLANDevices.removeAll()
                 self.gatewayIP = routeIP
                 self.confirmedAPs.reconcile(summary.devices)
                 self.devices = summary.devices.map { d in var d = d; d.vendor = self.vendorDB.vendor(for: d.mac); return d }
@@ -223,6 +272,23 @@ enum Workspace: String, CaseIterable, Identifiable {
             }
         } catch { message = error.localizedDescription }
     }
+
+    private func recordLANProgress(_ done: Int, device: LANDevice?) {
+        if let device { pendingLANDevices.append(device) }
+        let now = ContinuousClock.now
+        if let lastLANUpdate, lastLANUpdate.duration(to: now) < .milliseconds(100) { return }
+        lastLANUpdate = now
+        completed = done
+        if !pendingLANDevices.isEmpty {
+            devices.append(contentsOf: pendingLANDevices.map { device in
+                var device = device
+                device.vendor = vendorDB.vendor(for: device.mac)
+                return device
+            })
+            pendingLANDevices.removeAll(keepingCapacity: true)
+        }
+    }
+
     func stopLAN() { lanStatus = "正在停止…"; lanTask?.cancel() }
     func importMACMappings() {
         guard !lanBusy, !devices.isEmpty else { return }
@@ -254,9 +320,10 @@ enum Workspace: String, CaseIterable, Identifiable {
         requestLocation(.manualScan)
     }
 
-    private func performWiFiScan() {
+    private func performWiFiScan(automatic: Bool) {
         guard !wifiBusy, !demo, locationAuthorized, locationServicesEnabled == true else { return }
         wifiPermissionInterrupted = false
+        automaticWiFiScan = automatic
         wifiBusy = true
         message = nil
         wifiStatus = "正在扫描无线环境…"
@@ -269,7 +336,11 @@ enum Workspace: String, CaseIterable, Identifiable {
                 outcome = .failure(error)
             }
             guard let self else { return }
-            defer { self.wifiBusy = false; self.wifiTask = nil }
+            defer {
+                self.automaticWiFiScan = false
+                self.wifiBusy = false
+                self.wifiTask = nil
+            }
             if Task.isCancelled {
                 self.finishCancelledWiFiScan()
                 return
@@ -295,6 +366,10 @@ enum Workspace: String, CaseIterable, Identifiable {
             case .publish:
                 break
             }
+            if automatic, self.activeRefreshInterval == nil {
+                self.finishCancelledWiFiScan()
+                return
+            }
             switch outcome {
             case .success(let result): self.publishWiFiScan(result)
             case .failure(let error):
@@ -316,15 +391,17 @@ enum Workspace: String, CaseIterable, Identifiable {
         supportedChannels = result.supportedChannels
         let now = Date()
         wifiScannedAt = now
+        // Publish one history change per scan, even when many APs are visible.
+        var nextHistory = history
         for network in networks {
             if let bssid = network.bssid, let rssi = network.rssi {
-                var samples = history[bssid] ?? []
+                var samples = nextHistory[bssid] ?? []
+                if samples.count == 60 { samples.removeFirst() }
                 samples.append(SignalSample(time: now, rssi: rssi))
-                history[bssid] = Array(samples.suffix(60))
+                nextHistory[bssid] = samples
             }
         }
-        // Limit memory for APs that disappear during a long running session.
-        history = history.filter { $0.value.last.map { now.timeIntervalSince($0.time) < 3600 } ?? false }
+        history = nextHistory.filter { $0.value.last.map { now.timeIntervalSince($0.time) < 3600 } ?? false }
         if !networks.contains(where: { $0.id == selectedNetwork }) { selectedNetwork = networks.first?.id }
         wifiStatus = M("扫描完成 · %@ 个 AP", networks.count)
         if networks.contains(where: { $0.bssid == nil }) {
@@ -353,21 +430,49 @@ enum Workspace: String, CaseIterable, Identifiable {
     func setAutoRefresh(_ enabled: Bool) {
         guard enabled != autoRefresh else { return }
         autoRefresh = enabled
+        updateAutoRefresh()
+    }
+
+    func setWiFiRefreshInterval(_ interval: WiFiRefreshInterval) {
+        guard interval != wifiRefreshInterval else { return }
+        wifiRefreshInterval = interval
+        UserDefaults.standard.set(interval.rawValue, forKey: "wifiRefreshInterval")
         refreshTask?.cancel()
         refreshTask = nil
-        if !enabled {
-            wifiPermissionRequest?.cancelAutomaticScan()
-            if wifiPermissionRequest?.isNeeded == false {
-                endLocationRequest()
-                wifiStatus = "扫描已停止，保留上次结果"
+        updateAutoRefresh(immediately: false)
+    }
+
+    private var activeRefreshInterval: WiFiRefreshInterval? {
+        let app = NSApplication.shared
+        return wifiRefreshInterval.whileVisible(enabled: autoRefresh, onWirelessPage: workspace == .wifi,
+            appActive: app.isActive, windowVisible: app.windows.contains { $0.canBecomeMain && $0.isVisible && !$0.isMiniaturized },
+            demo: demo)
+    }
+
+    private func updateAutoRefresh(immediately: Bool = true) {
+        guard let interval = activeRefreshInterval else {
+            refreshTask?.cancel()
+            refreshTask = nil
+            if wifiPermissionRequest?.wantsAutomaticScan == true {
+                wifiPermissionRequest?.cancelAutomaticScan()
+                if wifiPermissionRequest?.isNeeded == false {
+                    endLocationRequest()
+                    wifiStatus = "扫描已停止，保留上次结果"
+                }
             }
+            if automaticWiFiScan { wifiTask?.cancel() }
             return
         }
-        requestLocation(.automaticScan)
+        guard refreshTask == nil else { return }
+        if immediately { requestLocation(.automaticScan) }
         refreshTask = Task { [weak self] in
             while !Task.isCancelled {
-                do { try await Task.sleep(for: .seconds(10)) } catch { return }
-                guard !Task.isCancelled, let self, self.autoRefresh else { return }
+                do { try await Task.sleep(for: .seconds(interval.rawValue), tolerance: .seconds(1)) } catch { return }
+                guard !Task.isCancelled, let self else { return }
+                guard self.activeRefreshInterval != nil else {
+                    self.updateAutoRefresh()
+                    return
+                }
                 self.requestLocation(.automaticScan)
             }
         }
@@ -447,7 +552,8 @@ enum Workspace: String, CaseIterable, Identifiable {
                                            appActive: NSApplication.shared.isActive, requestInProgress: request.phase == .prompting) {
         case .scan:
             endLocationRequest()
-            if request.wantsScan { performWiFiScan() }
+            if request.wantsManualScan { performWiFiScan(automatic: false) }
+            else if request.wantsAutomaticScan, activeRefreshInterval != nil { performWiFiScan(automatic: true) }
         case .requestAuthorization:
             beginLocationRequest()
         case .activateApp:
@@ -500,6 +606,7 @@ enum Workspace: String, CaseIterable, Identifiable {
 
     private func requestLocation(_ intent: WiFiPermissionGate.Intent) {
         guard !demo, !wifiBusy else { return }
+        if intent == .automaticScan, activeRefreshInterval == nil { return }
         if wifiPermissionRequest != nil {
             wifiPermissionRequest?.add(intent)
             return

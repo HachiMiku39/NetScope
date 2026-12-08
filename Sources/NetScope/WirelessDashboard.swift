@@ -45,8 +45,11 @@ struct WiFiView: View {
             if model.wifiBusy || model.wifiScanPending { ProgressView().controlSize(.small) }
             Text(T(model.wifiStatus)).font(.system(size: 11)).foregroundStyle(Palette.muted).lineLimit(1)
             Spacer()
-            Toggle(T("Refresh every 10 s"), isOn: Binding(get: { model.autoRefresh }, set: { model.setAutoRefresh($0) }))
+            Toggle(T("Auto refresh"), isOn: Binding(get: { model.autoRefresh }, set: { model.setAutoRefresh($0) }))
                 .toggleStyle(.switch).controlSize(.small).disabled(model.demo)
+            Picker(T("Refresh interval"), selection: Binding(get: { model.wifiRefreshInterval }, set: model.setWiFiRefreshInterval)) {
+                ForEach(WiFiRefreshInterval.allCases, id: \.self) { interval in Text(F("%@ s", interval.rawValue)).tag(interval) }
+            }.labelsHidden().controlSize(.small).fixedSize().disabled(model.demo).help(T("Refresh interval"))
             if model.wifiBusy || model.wifiScanPending {
                 Button { model.stopWiFi() } label: { Label(T("Stop"), systemImage: "stop.fill") }
             } else {
@@ -110,19 +113,61 @@ private struct WidthCount: Identifiable {
     var id: String { width }; let width: String; let count: Int
 }
 
+private struct WirelessChartData {
+    struct CoverageBin: Identifiable {
+        var id: Int { bin.id }
+        let bin: ChannelBin
+        let widths: [WidthCount]
+    }
+
+    static let empty = WirelessChartData(ChannelAnalysis.chartData(networks: [], band: .two), band: .two)
+
+    let band: WiFiBand
+    let analysis: ChannelAnalysis.ChartData
+    let coverage: [CoverageBin]
+    let highestCoverage: Int
+    let labels: [String]
+    let positions: [Double]
+    let labelsByPosition: [Double: String]
+    let smallestGap: Double
+    let spectrumDomain: ClosedRange<Double>
+
+    init(_ analysis: ChannelAnalysis.ChartData, band: WiFiBand) {
+        self.band = band
+        self.analysis = analysis
+        coverage = analysis.bins.map { bin in
+            CoverageBin(bin: bin, widths: Palette.bandwidths.compactMap { width in
+                bin.widths[width].map { WidthCount(width: width, count: $0) }
+            })
+        }
+        highestCoverage = analysis.bins.map(\.overlappingCount).max() ?? 0
+        labels = analysis.bins.map { String($0.id) }
+        positions = analysis.bins.map(\.slot.coordinate)
+        labelsByPosition = Dictionary(uniqueKeysWithValues: zip(positions, labels))
+        smallestGap = zip(positions, positions.dropFirst()).map { $1 - $0 }.filter { $0 > 0 }.min() ?? 4
+        var lower = positions.first ?? 0
+        var upper = positions.last ?? 1
+        for point in analysis.points {
+            lower = min(lower, point.coordinate)
+            upper = max(upper, point.coordinate)
+        }
+        spectrumDomain = (lower - 2)...(upper + 2)
+    }
+}
+
 struct WirelessCharts: View {
+    private struct Input: Equatable {
+        let revision: Int
+        let band: WiFiBand
+        let width: String
+    }
+
     @EnvironmentObject var model: AppModel
+    @State private var data = WirelessChartData.empty
     private let modes = ["Coverage", "Signal", "Spectrum", "AP load"]
-    private var items: [WiFiNetwork] {
-        model.networks.filter { $0.band == model.chartBand && (model.widthFilter == "All" || $0.widthLabel == model.widthFilter) }
-    }
-    private var bins: [ChannelBin] {
-        ChannelAnalysis.bins(networks: items, band: model.chartBand, supported: model.supportedChannels[model.chartBand],
-            observed: model.networks.filter { $0.band == model.chartBand }.compactMap(\.channel))
-    }
-    private var points: [SpectrumPoint] { ChannelAnalysis.spectrum(networks: items, band: model.chartBand, floor: floor) }
-    private var floor: Double { min(-110, Double(items.compactMap(\.rssi).min() ?? -100) - 5) }
-    private var signalDomain: ClosedRange<Double> { floor...max(-20, Double(items.compactMap(\.rssi).max() ?? -30) + 5) }
+    private var bins: [ChannelBin] { data.analysis.bins }
+    private var floor: Double { data.analysis.signalDomain.lowerBound }
+    private var signalDomain: ClosedRange<Double> { data.analysis.signalDomain }
     private var title: String {
         switch model.chartDisplay { case "Signal": return T("Signal strength"); case "Spectrum": return T("Spectrum")
         case "AP load": return T("AP-reported channel utilization"); default: return T("Channel coverage") }
@@ -146,16 +191,16 @@ struct WirelessCharts: View {
                     Group {
                         switch model.chartDisplay {
                         case "Signal": signalChart.chartXVisibleDomain(length: min(bins.count, visibleCount))
-                            .chartScrollPosition(initialX: labels.first ?? "1")
+                            .chartScrollPosition(initialX: data.labels.first ?? "1")
                         case "Spectrum": spectrumChart.chartXVisibleDomain(length: spectrumVisibleLength(count: visibleCount))
-                            .chartScrollPosition(initialX: spectrumDomain.lowerBound)
+                            .chartScrollPosition(initialX: data.spectrumDomain.lowerBound)
                         case "AP load": utilizationChart.chartXVisibleDomain(length: min(bins.count, visibleCount))
-                            .chartScrollPosition(initialX: labels.first ?? "1")
+                            .chartScrollPosition(initialX: data.labels.first ?? "1")
                         default: coverageChart.chartXVisibleDomain(length: min(bins.count, visibleCount))
-                            .chartScrollPosition(initialX: labels.first ?? "1")
+                            .chartScrollPosition(initialX: data.labels.first ?? "1")
                         }
                     }.chartScrollableAxes(.horizontal).scrollIndicators(.visible)
-                        .id(model.chartBand.rawValue + model.chartDisplay)
+                        .id(data.band.rawValue + model.chartDisplay)
                         .frame(height: 212)
                     HStack { Text(T("Channel")).font(.system(size: 9)).foregroundStyle(Palette.muted); Spacer() }.frame(height: 12)
                 }
@@ -170,11 +215,16 @@ struct WirelessCharts: View {
             Text(T("All standard channels remain visible. Availability varies by hardware and region; scroll horizontally for wide bands."))
                 .font(.system(size: 9)).foregroundStyle(Palette.muted).lineLimit(2)
         }.padding(16).netScopePanel()
+            .onChange(of: Input(revision: model.wirelessDataRevision, band: model.chartBand, width: model.widthFilter), initial: true) { _, input in
+                let analysis = ChannelAnalysis.chartData(networks: model.networks, band: input.band,
+                    width: input.width == "All" ? nil : input.width, supported: model.supportedChannels[input.band])
+                data = WirelessChartData(analysis, band: input.band)
+            }
     }
     private var chartHeading: some View {
         HStack(spacing: 10) {
             Text(title).font(.system(size: 14, weight: .semibold)).fixedSize()
-            Text(F("%@ APs", items.count)).font(.system(size: 10)).foregroundStyle(Palette.muted).fixedSize()
+            Text(F("%@ APs", data.analysis.networkCount)).font(.system(size: 10)).foregroundStyle(Palette.muted).fixedSize()
         }
     }
     private var bandPicker: some View {
@@ -191,26 +241,24 @@ struct WirelessCharts: View {
         switch model.chartDisplay { case "Coverage": return T("Overlapping APs"); case "AP load": return "%"; default: return "dBm" }
     }
     private func spectrumVisibleLength(count: Int) -> Double {
-        let positions = bins.map(\.slot.coordinate)
-        let gaps = zip(positions, positions.dropFirst()).map { $1 - $0 }.filter { $0 > 0 }
-        return min(spectrumDomain.upperBound - spectrumDomain.lowerBound, (gaps.min() ?? 4) * Double(count))
+        min(data.spectrumDomain.upperBound - data.spectrumDomain.lowerBound, data.smallestGap * Double(count))
     }
-    private var labels: [String] { bins.map { String($0.slot.channel) } }
     private var coverageChart: some View {
         Chart {
             RuleMark(y: .value("AP", 0)).foregroundStyle(Palette.line)
-            ForEach(bins) { bin in
+            ForEach(data.coverage) { entry in
+                let bin = entry.bin
                 if bin.overlappingCount == 0 {
                     BarMark(x: .value("Channel", String(bin.id)), y: .value("AP", 0)).foregroundStyle(Palette.line)
                         .accessibilityLabel(F("Channel %@", bin.id)).accessibilityValue(F("%@ overlapping APs", 0))
                 }
-                ForEach(Palette.bandwidths.map { WidthCount(width: $0, count: bin.widths[$0] ?? 0) }.filter { $0.count > 0 }) { width in
+                ForEach(entry.widths) { width in
                     BarMark(x: .value("Channel", String(bin.id)), y: .value("AP", width.count))
                         .foregroundStyle(by: .value("Bandwidth", width.width))
                         .accessibilityLabel(F("Channel %@, %@", bin.id, width.width)).accessibilityValue(F("%@ overlapping APs", width.count))
                 }
             }
-        }.chartXScale(domain: labels).chartYScale(domain: 0...max(1, (bins.map(\.overlappingCount).max() ?? 0) + 1))
+        }.chartXScale(domain: data.labels).chartYScale(domain: 0...max(1, data.highestCoverage + 1))
             .chartForegroundStyleScale(domain: Palette.bandwidths, range: Palette.bandwidths.map(Palette.bandwidth))
             .chartLegend(.hidden).chartXAxis { channelAxis }.chartYAxis { AxisMarks(values: .automatic(desiredCount: 4)) }
 
@@ -226,7 +274,7 @@ struct WirelessCharts: View {
                         .accessibilityLabel(F("Channel %@", bin.id)).accessibilityValue("\(rssi) dBm")
                 }
             }
-        }.chartXScale(domain: labels).chartYScale(domain: signalDomain).chartXAxis { channelAxis }
+        }.chartXScale(domain: data.labels).chartYScale(domain: signalDomain).chartXAxis { channelAxis }
             .chartYAxis { AxisMarks(values: [-100, -80, -60, -40, -20]) }
     }
     private var utilizationChart: some View {
@@ -238,28 +286,29 @@ struct WirelessCharts: View {
                         .annotation(position: .top) { Text(String(format: "%.0f%%", load)).font(.system(size: 8)).foregroundStyle(Palette.muted) }
                 }
             }
-        }.chartXScale(domain: labels).chartYScale(domain: 0...100).chartXAxis { channelAxis }
+        }.chartXScale(domain: data.labels).chartYScale(domain: 0...100).chartXAxis { channelAxis }
             .chartYAxis { AxisMarks(values: [0, 25, 50, 75, 100]) }
     }
     private var spectrumChart: some View {
         Chart {
             RuleMark(y: .value("Floor", floor)).foregroundStyle(Palette.line)
-            ForEach(points) { point in
+            ForEach(data.analysis.points) { point in
+                let color = Palette.network(point.networkID)
                 AreaMark(x: .value("Channel", point.coordinate), yStart: .value("Floor", floor), yEnd: .value("RSSI", point.rssi),
                     series: .value("AP segment", point.seriesID))
-                    .foregroundStyle(Palette.network(point.networkID).opacity(0.15)).interpolationMethod(.linear)
+                    .foregroundStyle(color.opacity(0.15)).interpolationMethod(.linear)
                 LineMark(x: .value("Channel", point.coordinate), y: .value("RSSI", point.rssi), series: .value("AP segment", point.seriesID))
-                    .foregroundStyle(Palette.network(point.networkID)).lineStyle(StrokeStyle(lineWidth: model.selectedNetwork == point.networkID ? 2.8 : 1.4))
+                    .foregroundStyle(color).lineStyle(StrokeStyle(lineWidth: model.selectedNetwork == point.networkID ? 2.8 : 1.4))
                     .interpolationMethod(.linear)
             }
-        }.chartXScale(domain: spectrumDomain).chartYScale(domain: signalDomain)
+        }.chartXScale(domain: data.spectrumDomain).chartYScale(domain: signalDomain)
             .chartXAxis {
-                AxisMarks(values: bins.map(\.slot.coordinate)) { axis in
+                AxisMarks(values: data.positions) { axis in
                     AxisGridLine().foregroundStyle(Palette.line)
                     AxisTick()
                     AxisValueLabel {
-                        if let value = axis.as(Double.self), let slot = bins.first(where: { abs($0.slot.coordinate - value) < 0.001 }) {
-                            Text(String(slot.id)).font(.system(size: 9, design: .monospaced)).fixedSize()
+                        if let value = axis.as(Double.self), let label = data.labelsByPosition[value] {
+                            Text(label).font(.system(size: 9, design: .monospaced)).fixedSize()
                         }
                     }
                 }
@@ -267,13 +316,9 @@ struct WirelessCharts: View {
             .chartLegend(.hidden)
     }
     private var channelAxis: some AxisContent {
-        AxisMarks(values: labels) { _ in
+        AxisMarks(values: data.labels) { _ in
             AxisGridLine().foregroundStyle(Palette.line); AxisTick(); AxisValueLabel().font(.system(size: 9, design: .monospaced))
         }
-    }
-    private var spectrumDomain: ClosedRange<Double> {
-        let values = bins.map(\.slot.coordinate) + points.map(\.coordinate)
-        return (values.min() ?? 0) - 2 ... (values.max() ?? 1) + 2
     }
     private var bandwidthLegend: some View {
         HStack(spacing: 14) {
@@ -285,8 +330,8 @@ struct WirelessCharts: View {
     }
     private var spectrumLegend: some View {
         ScrollView(.horizontal) {
-            HStack(spacing: 10) {
-                ForEach(items.filter { !$0.effectiveSegments.isEmpty && $0.rssi != nil }) { network in
+            LazyHStack(spacing: 10) {
+                ForEach(data.analysis.legendNetworks) { network in
                     Button {
                         model.selectedNetwork = network.id; model.bandFilter = network.band.rawValue; model.showWiFiInspector = true
                     } label: {
@@ -303,7 +348,7 @@ struct WirelessCharts: View {
     private var note: String {
         switch model.chartDisplay {
         case "Spectrum":
-            let missing = items.filter { $0.effectiveSegments.isEmpty }.count
+            let missing = data.analysis.missingGeometryCount
             return T("Estimated RSSI envelope from advertised width and center channels; not a measured RF spectrum.")
                 + (missing > 0 ? " " + F("%@ APs have no usable bandwidth geometry.", missing) : "")
         case "Signal": return T("RSSI is received signal strength. Empty channels are retained on the axis.")

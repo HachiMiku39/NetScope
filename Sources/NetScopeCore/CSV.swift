@@ -3,23 +3,59 @@ import Foundation
 public enum CSV {
     /// RFC 4180 quoting with embedded commas, escaped quotes and newlines.
     public static func parse(_ text: String) -> [[String]] {
-        var rows: [[String]] = [], row: [String] = [], field = "", quoted = false
-        let chars = Array(text.replacingOccurrences(of: "\u{feff}", with: ""))
-        var index = 0
-        while index < chars.count {
-            let char = chars[index]
-            if char == "\"" {
-                if quoted, index + 1 < chars.count, chars[index + 1] == "\"" { field.append("\""); index += 1 }
-                else { quoted.toggle() }
-            } else if char == ",", !quoted { row.append(field); field = "" }
-            else if (char == "\n" || char == "\r\n" || char == "\r"), !quoted {
-                row.append(field); rows.append(row); row = []; field = ""
-                if char == "\r", index + 1 < chars.count, chars[index + 1] == "\n" { index += 1 }
-            } else { field.append(char) }
-            index += 1
-        }
-        if !row.isEmpty || !field.isEmpty { row.append(field); rows.append(row) }
+        var rows: [[String]] = []
+        forEachRow(in: text) { rows.append($0) }
         return rows
+    }
+
+    static func forEachRow(in text: String, _ visit: ([String]) throws -> Void) rethrows {
+        // CSV syntax uses ASCII bytes. Keep only the current row and decode fields once.
+        let bytes = text.utf8
+        var offset = bytes.startIndex
+        func nextByte() -> UInt8? {
+            while offset != bytes.endIndex {
+                let byte = bytes[offset]
+                bytes.formIndex(after: &offset)
+                if byte == 0xEF, offset != bytes.endIndex, bytes[offset] == 0xBB {
+                    let last = bytes.index(after: offset)
+                    if last != bytes.endIndex, bytes[last] == 0xBF {
+                        offset = bytes.index(after: last)
+                        continue
+                    }
+                }
+                return byte
+            }
+            return nil
+        }
+
+        var row: [String] = [], field: [UInt8] = []
+        var quoted = false
+        var current = nextByte()
+        while let byte = current {
+            current = nextByte()
+            switch byte {
+            case 0x22:
+                if quoted, current == 0x22 {
+                    field.append(byte)
+                    current = nextByte()
+                } else { quoted.toggle() }
+            case 0x2C where !quoted:
+                row.append(String(decoding: field, as: UTF8.self))
+                field.removeAll(keepingCapacity: true)
+            case 0x0A where !quoted, 0x0D where !quoted:
+                row.append(String(decoding: field, as: UTF8.self))
+                try visit(row)
+                row.removeAll(keepingCapacity: true)
+                field.removeAll(keepingCapacity: true)
+                if byte == 0x0D, current == 0x0A { current = nextByte() }
+            default:
+                field.append(byte)
+            }
+        }
+        if !row.isEmpty || !field.isEmpty {
+            row.append(String(decoding: field, as: UTF8.self))
+            try visit(row)
+        }
     }
     public static func encode(_ rows: [[String]], protectFormulas: Bool = true) -> String {
         rows.map { row in

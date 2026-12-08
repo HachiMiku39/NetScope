@@ -2,13 +2,13 @@
 
 一个开源 macOS 原生网络工具：扫描 IPv4 网段，分析附近 2.4 / 5 / 6 GHz Wi-Fi，通过 Telnet 控制台和内建浏览器访问网络设备。使用 SwiftUI、Charts、CoreWLAN、Network.framework 与 WebKit，MIT 许可，无第三方运行时依赖。
 
-## 下载 NetScope 0.4.3
+## 下载 NetScope 0.4.4
 
-支持 macOS 14 或更新版本，提供 Apple Silicon 和 Intel 通用安装包。[GitHub Releases](https://github.com/HachiMiku39/NetScope/releases/tag/v0.4.3)
+支持 macOS 14 或更新版本，提供 Apple Silicon 和 Intel 通用安装包。[GitHub Releases](https://github.com/HachiMiku39/NetScope/releases/tag/v0.4.4)
 
-- 等待系统定位授权时可停止无线扫描。撤销权限后丢弃本次扫描的结果。
-- 打开已连接 AP 的网关时，核对当前无线接口和连接。内建浏览器保留地址栏里尚未提交的输入。
-- MAC 补全后保留手动确认的 AP 标记。子进程取消或超时后及时返回已读取的输出。
+- 无线自动刷新可选 10、30、60 秒，默认 30 秒。在后台、窗口不可见或离开无线页面时暂停。
+- 减少无线图表的重复计算。网段扫描分批更新进度并复用 TCP 调度队列。
+- 厂商库逐行解析 CSV，修正部分 IEEE MA-M 条目的读取。内建浏览器首次使用时才启动 WebKit。
 
 ## macOS 27 的 MAC 读取与导入
 
@@ -43,10 +43,10 @@ NETSCOPE_SIGN_IDENTITY='Apple Development: ...' NETSCOPE_PROVISIONING_PROFILE='/
 
 ## 运行
 
-要求 **macOS 14 或更高版本**。解压随附的 `NetScope-0.4.3-macOS-universal.zip`，将 `NetScope.app` 放入“应用程序”后打开。建议使用本地目录，避免云盘给应用包添加额外属性。预编译包使用本地 ad-hoc 签名，尚未进行 Apple 公证；通过互联网分发后，如系统拦截，可按 macOS 的“隐私与安全性 → 仍要打开”流程操作。
+要求 **macOS 14 或更高版本**。解压随附的 `NetScope-0.4.4-macOS-universal.zip`，将 `NetScope.app` 放入“应用程序”后打开。建议使用本地目录，避免云盘给应用包添加额外属性。预编译包使用本地 ad-hoc 签名，尚未进行 Apple 公证；通过互联网分发后，如系统拦截，可按 macOS 的“隐私与安全性 → 仍要打开”流程操作。
 
 1. 在“网段扫描”中选择本机接口，或输入 `192.168.1.0/24`、`192.168.1.10-192.168.1.80`、单个 IPv4 地址。
-2. 点击开始扫描。结果逐条出现，可停止，保留已经发现的设备。
+2. 点击开始扫描。结果分批出现，可停止并保留已发现的设备。
 3. 在“无线分析”中点击“请求定位授权”，保持应用在前台，在系统弹窗中完成选择；授权后点击扫描 Wi-Fi。直接点击扫描也会请求授权。如果系统请求本地网络访问，也需要允许。
 4. 在“设置与说明”中更新 IEEE 厂商库，也可导入 IEEE UTF-8 CSV。
 5. 导出菜单保存**当前筛选结果**为 CSV 或 JSON。CSV 包含 UTF-8 BOM，兼容中文，防止设备名称被电子表格当作公式执行。
@@ -74,7 +74,7 @@ NETSCOPE_SIGN_IDENTITY='Apple Development: ...' NETSCOPE_PROVISIONING_PROFILE='/
 - 全部图表保留完整信道，包括没有 SSID 或 AP 的信道；5 / 6 GHz 可横向滚动。标准显示计划取跨地区信道合集，并补入网卡报告和实际观测的信道，不代表它们在当地全部可用。
 - 包含隐藏 SSID 的 AP，以 BSSID 标识；空 SSID 与因系统未提供而不可读取的 SSID 分别标注，无法从空广播恢复真实隐藏名称。
 - 显示和筛选 20 / 40 / 80 / 160 / 320 MHz，解析 HT / VHT / HE / EHT Operation 中的中心信道。80+80 MHz 分段绘制；EHT 禁用子信道保留空隙。320 MHz 依赖可读取的 EHT 信息，缺少中心信息时不会把主信道冒充宽带中心。
-- 标识当前连接 AP，可每 10 秒刷新，记录每个 BSSID 最近 60 次信号样本。
+- 标识当前连接 AP，记录每个 BSSID 最近 60 次信号样本。自动刷新需手动开启，可选 10、30、60 秒，默认 30 秒。切换应用、最小化窗口或离开无线页面时暂停，回到前台无线页面后恢复。
 - 直接采用 CoreWLAN 返回的频段，必要时解析 HE Operation 的 6 GHz 信息，**不通过信道号猜测频段**。
 - 厂商匹配支持 IEEE MA-L /24、MA-M /28、MA-S /36，使用最长前缀；本地管理 / 随机 MAC 单独标注。
 - 提供明确标记的演示模式。退出演示会清空示例，真实扫描从空列表开始。

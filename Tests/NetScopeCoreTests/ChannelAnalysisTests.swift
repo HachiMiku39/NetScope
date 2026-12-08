@@ -70,6 +70,48 @@ final class ChannelAnalysisTests: XCTestCase {
         XCTAssertNil(bins.first { $0.id == 40 }?.strongestRSSI)
         XCTAssertNil(bins.first { $0.id == 40 }?.reportedUtilization)
     }
+    func testChartDataPreservesUnfilteredAxisAndFilteredRadioSummaries() {
+        let hidden = ap(rssi: -118, ssid: "", load: 54)
+        let unknownGeometry = ap(primary: 44, center: nil, rssi: -19)
+        let noRSSI = ap(primary: 52, center: 5290, rssi: nil)
+        let otherWidth = ap(primary: 184, width: 20, center: nil, rssi: -134)
+        let otherBand = ap(band: .two, primary: 1, width: 80, center: nil)
+        let snapshot = ChannelAnalysis.chartData(networks: [hidden, unknownGeometry, noRSSI, otherWidth, otherBand],
+                                                 band: .five, width: "80 MHz", supported: [32, 36])
+
+        XCTAssertEqual(snapshot.networkCount, 3)
+        XCTAssertEqual(snapshot.missingGeometryCount, 1)
+        XCTAssertEqual(snapshot.legendNetworks.map(\.id), [hidden.id])
+        XCTAssertEqual(Set(snapshot.points.map(\.networkID)), [hidden.id])
+        XCTAssertEqual(snapshot.points.map(\.rssi).min(), -123)
+        XCTAssertEqual(snapshot.signalDomain, -123 ... -14)
+        XCTAssertEqual(snapshot.bins.map(\.id), ChannelPlan.slots(band: .five, observed: [184], supported: [32, 36]).map(\.channel))
+        XCTAssertEqual(snapshot.bins.first { $0.id == 184 }?.overlappingCount, 0)
+        XCTAssertEqual(snapshot.bins.first { $0.id == 36 }?.reportedUtilization, 54)
+        XCTAssertEqual(snapshot.bins.first { $0.id == 44 }?.strongestRSSI, -19)
+    }
+    func testIndexedCoverageMatchesWindowOverlapForUnusualSlotsAndSegmentEdges() {
+        var split = ap(primary: 6, width: nil, center: nil)
+        split.band = .two
+        split.spectrumSegments = [.init(centerMHz: 2412, widthMHz: 20), .init(centerMHz: 2474.005, widthMHz: 20)]
+        var duplicate = ap(band: .two, primary: 14, width: 40, center: 2484)
+        duplicate.spectrumSegments = [.init(centerMHz: 2484, widthMHz: 40), .init(centerMHz: 2484, widthMHz: 40)]
+        for (band, items, driver) in [(WiFiBand.two, [split, duplicate], [14]),
+                                       (.five, [ap(primary: 184, width: 20, center: nil), ap(primary: 36)], [32, 36, 184]),
+                                       (.six, [ap(band: .six, primary: 1, width: 320, center: 6105)], [2, 3, 233])] {
+            let bins = ChannelAnalysis.bins(networks: items, band: band, supported: driver)
+            for bin in bins {
+                let center = Double(bin.slot.frequencyMHz)
+                let overlapping = items.filter { network in
+                    let segments = network.effectiveSegments
+                    if segments.isEmpty { return network.channel == bin.id }
+                    return segments.contains { min($0.upperMHz, center + 10) - max($0.lowerMHz, center - 10) > 0.01 }
+                }
+                XCTAssertEqual(bin.overlappingCount, overlapping.count, "\(band) channel \(bin.id)")
+                XCTAssertEqual(bin.widths, Dictionary(grouping: overlapping, by: \.widthLabel).mapValues(\.count))
+            }
+        }
+    }
     func testHiddenVersusWithheldSSIDAndBackwardsCompatibleExport() throws {
         let hidden = ap(width: 20, ssid: "")
         let unavailable = ap(width: nil, center: nil, ssid: nil)

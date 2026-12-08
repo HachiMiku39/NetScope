@@ -5,20 +5,25 @@ public struct VendorDatabase: Sendable {
     public var count: Int { entries.count }
     public init() {}
     public mutating func load(csv: String) throws {
-        let rows = CSV.parse(csv)
-        guard let header = rows.first,
-              let prefixColumn = header.firstIndex(where: { $0.caseInsensitiveCompare("Assignment") == .orderedSame }),
-              let vendorColumn = header.firstIndex(where: { $0.caseInsensitiveCompare("Organization Name") == .orderedSame }) else {
-            throw ScanError.unavailable("文件不是 IEEE OUI CSV：需要 Assignment 和 Organization Name 列。")
-        }
+        let invalidHeader = ScanError.unavailable("文件不是 IEEE OUI CSV：需要 Assignment 和 Organization Name 列。")
+        var columns: (prefix: Int, vendor: Int)?
         var added = 0
-        for row in rows.dropFirst() {
-            guard row.count > max(prefixColumn, vendorColumn) else { continue }
-            let prefix = row[prefixColumn].uppercased().trimmingCharacters(in: .whitespaces)
-            let vendor = row[vendorColumn].trimmingCharacters(in: .whitespacesAndNewlines)
-            guard [6, 7, 9].contains(prefix.count), prefix.utf8.allSatisfy({ (48...57).contains($0) || (65...70).contains($0) }), !vendor.isEmpty else { continue }
+        try CSV.forEachRow(in: csv) { row in
+            guard let columns else {
+                guard let prefix = row.firstIndex(where: { $0.caseInsensitiveCompare("Assignment") == .orderedSame }),
+                      let vendor = row.firstIndex(where: { $0.caseInsensitiveCompare("Organization Name") == .orderedSame }) else {
+                    throw invalidHeader
+                }
+                columns = (prefix, vendor)
+                return
+            }
+            guard row.count > max(columns.prefix, columns.vendor) else { return }
+            let prefix = row[columns.prefix].uppercased().trimmingCharacters(in: .whitespaces)
+            let vendor = row[columns.vendor].trimmingCharacters(in: .whitespacesAndNewlines)
+            guard [6, 7, 9].contains(prefix.count), prefix.utf8.allSatisfy({ (48...57).contains($0) || (65...70).contains($0) }), !vendor.isEmpty else { return }
             entries[prefix] = vendor; added += 1
         }
+        guard columns != nil else { throw invalidHeader }
         guard added > 0 else { throw ScanError.unavailable("CSV 中没有有效的 OUI 条目。") }
     }
     public static func normalizedMAC(_ text: String) -> String? {

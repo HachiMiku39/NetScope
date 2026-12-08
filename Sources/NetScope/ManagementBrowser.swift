@@ -4,7 +4,7 @@ import WebKit
 import NetScopeCore
 
 @MainActor final class ManagementBrowser: NSObject, ObservableObject, WKNavigationDelegate, WKUIDelegate {
-    let webView: WKWebView
+    private(set) lazy var webView: WKWebView = makeWebView()
     @Published private var addressField = ManagementAddressField("http://192.168.1.1")
     @Published private(set) var title = ""
     @Published private(set) var loading = false
@@ -18,12 +18,12 @@ import NetScopeCore
     private var historyDestination: (navigation: WKNavigation, url: URL)?
     var address: String { addressField.text }
 
-    override init() {
+    private func makeWebView() -> WKWebView {
         let configuration = WKWebViewConfiguration()
         configuration.websiteDataStore = .nonPersistent()
-        webView = WKWebView(frame: .zero, configuration: configuration)
-        super.init()
-        webView.navigationDelegate = self; webView.uiDelegate = self
+        let webView = WKWebView(frame: .zero, configuration: configuration)
+        webView.navigationDelegate = self
+        webView.uiDelegate = self
         webView.allowsBackForwardNavigationGestures = true
         titleObservation = webView.observe(\.title, options: [.new]) { [weak self] _, _ in
             // Read the live title on the main actor. A queued KVO observation can
@@ -36,6 +36,7 @@ import NetScopeCore
         urlObservation = webView.observe(\.url, options: [.new]) { [weak self] _, _ in
             Task { @MainActor in self?.updateWhenLoadingEnds() }
         }
+        return webView
     }
 
     func editAddress(_ value: String) { addressField.edit(value) }

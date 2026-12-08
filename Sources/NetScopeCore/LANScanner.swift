@@ -7,11 +7,17 @@ public struct TCPResult: Sendable {
 }
 
 private final class TCPAttempt: @unchecked Sendable {
-    private let queue = DispatchQueue(label: "netscope.tcp.\(UUID())")
+    // All events for an attempt still run serially. Reuse a small set of
+    // queues so a subnet scan does not create one queue per address and port.
+    private static let queues = (0..<4).map { DispatchQueue(label: "netscope.tcp.\($0)") }
+    private let queue: DispatchQueue
     private var callback: CheckedContinuation<TCPResult, Never>?
     private var connection: NWConnection?
     private var timer: DispatchWorkItem?
     private var cancelled = false
+    init(port: UInt16) {
+        queue = Self.queues[Int(port) % Self.queues.count]
+    }
     func start(ip: String, port: UInt16, timeout: Double, callback: CheckedContinuation<TCPResult, Never>) {
         queue.async { [self] in
             self.callback = callback
@@ -55,7 +61,7 @@ private final class TCPAttempt: @unchecked Sendable {
 
 public enum TCPProbe {
     public static func probe(ip: String, port: UInt16, timeout: Double = 0.7) async -> TCPResult {
-        let attempt = TCPAttempt()
+        let attempt = TCPAttempt(port: port)
         return await withTaskCancellationHandler {
             await withCheckedContinuation { attempt.start(ip: ip, port: port, timeout: timeout, callback: $0) }
         } onCancel: { attempt.cancel() }
@@ -79,7 +85,6 @@ public enum LANScanner {
         (try? MACMappings(text: text).addresses) ?? [:]
     }
     private static func neighbors() async -> (addresses: [String: String], warning: String?) {
-        if NetworkTopologyAccess.automaticMACRestricted { return ([:], NetworkTopologyAccess.restrictionMessage) }
         let result = await ProcessRunner.run("/usr/sbin/arp", ["-an"], timeout: 2)
         guard result.status == 0, !result.timedOut else {
             return ([:], "Could not read the ARP table. Import MAC mappings to fill unavailable fields.")
@@ -93,28 +98,31 @@ public enum LANScanner {
         return device
     }
     private static func probe(_ ip: IPv4, ports: [UInt16], resolveNames: Bool) async -> (LANDevice?, String?) {
-        let ping = await ProcessRunner.run("/sbin/ping", ["-n", "-c", "1", "-W", "700", ip.description], timeout: 1.1)
+        let address = ip.description
+        let ping = await ProcessRunner.run("/sbin/ping", ["-n", "-c", "1", "-W", "700", address], timeout: 1.1)
         if Task.isCancelled { return (nil, nil) }
         var open: [UInt16] = []
         var tcpResponded = false
-        await withTaskGroup(of: (UInt16, TCPResult).self) { group in
-            for port in ports { group.addTask { (port, await TCPProbe.probe(ip: ip.description, port: port)) } }
-            for await (port, result) in group {
-                tcpResponded = tcpResponded || result.responded
-                if result.open { open.append(port) }
+        if !ports.isEmpty {
+            await withTaskGroup(of: (UInt16, TCPResult).self) { group in
+                for port in ports { group.addTask { (port, await TCPProbe.probe(ip: address, port: port)) } }
+                for await (port, result) in group {
+                    tcpResponded = tcpResponded || result.responded
+                    if result.open { open.append(port) }
+                }
             }
         }
         let warning = ping.output.contains("Operation not permitted") || ping.output.contains("Permission denied") ? "系统限制了 ICMP 探测；仍使用 TCP 响应发现设备。请检查本地网络权限。" : nil
         guard !Task.isCancelled, ping.status == 0 || tcpResponded else { return (nil, warning) }
         var hostname: String?
         if resolveNames {
-            let dns = await ProcessRunner.run("/usr/bin/dscacheutil", ["-q", "host", "-a", "ip_address", ip.description], timeout: 0.8)
+            let dns = await ProcessRunner.run("/usr/bin/dscacheutil", ["-q", "host", "-a", "ip_address", address], timeout: 0.8)
             hostname = dns.output.split(whereSeparator: \.isNewline).first(where: { $0.hasPrefix("name: ") }).map { String($0.dropFirst(6)) }
         }
         var evidence: [String] = []
         if ping.status == 0 { evidence.append("ICMP") }
         if tcpResponded { evidence.append("TCP") }
-        return (LANDevice(ip: ip.description, hostname: hostname, latency: ping.status == 0 ? parseLatency(ping.output) : nil,
+        return (LANDevice(ip: address, hostname: hostname, latency: ping.status == 0 ? parseLatency(ping.output) : nil,
                           openPorts: open.sorted(), evidence: evidence), warning)
     }
     public static func scan(range: IPv4Range, ports: [UInt16] = defaultPorts, resolveNames: Bool = true,
@@ -124,9 +132,10 @@ public enum LANScanner {
         var warnings = Set<String>()
         let addresses = range.addresses
         let local = Dictionary(LocalInterface.all().compactMap { interface in interface.mac.map { (interface.address.description, $0) } }, uniquingKeysWith: { first, _ in first })
-        var snapshot = await neighbors()
-        if let warning = snapshot.warning { warnings.insert(warning) }
-        var refreshedAt = ProcessInfo.processInfo.systemUptime
+        let automaticMACRestricted = NetworkTopologyAccess.automaticMACRestricted
+        if automaticMACRestricted { warnings.insert(NetworkTopologyAccess.restrictionMessage) }
+        var snapshot: [String: String] = [:]
+        var nextRefreshAt: TimeInterval = 0
         await withTaskGroup(of: (LANDevice?, String?).self) { group in
             var index = 0
             let workers = max(1, min(64, concurrency))
@@ -138,26 +147,28 @@ public enum LANScanner {
             for await (device, warning) in group {
                 if Task.isCancelled { group.cancelAll(); continue }
                 completed += 1
-                if device != nil, !NetworkTopologyAccess.automaticMACRestricted,
-                   ProcessInfo.processInfo.systemUptime - refreshedAt >= 0.5 {
-                    snapshot = await neighbors(); refreshedAt = ProcessInfo.processInfo.systemUptime
-                    if let warning = snapshot.warning { warnings.insert(warning) }
+                if let device, !automaticMACRestricted, local[device.ip] == nil, snapshot[device.ip] == nil,
+                   ProcessInfo.processInfo.systemUptime >= nextRefreshAt {
+                    let update = await neighbors()
+                    snapshot = update.addresses
+                    nextRefreshAt = ProcessInfo.processInfo.systemUptime + 0.5
+                    if let warning = update.warning { warnings.insert(warning) }
                 }
-                let device = device.map { enrich($0, neighbors: snapshot.addresses, local: local) }
+                let device = device.map { enrich($0, neighbors: snapshot, local: local) }
                 if let device { devices.append(device) }
                 if let warning { warnings.insert(warning) }
                 await progress(completed, range.count, device)
-                if index < addresses.count {
+                if index < addresses.count, !Task.isCancelled {
                     let ip = addresses[index]; index += 1
                     group.addTask { await probe(ip, ports: ports, resolveNames: resolveNames) }
                 }
             }
         }
-        if !devices.isEmpty {
+        if !automaticMACRestricted, devices.contains(where: { local[$0.ip] == nil }) {
             // Stopping cancels probes, but still completes a bounded read-only cache lookup.
             let final = await Task.detached(priority: .utility) { await neighbors() }.value
             if let warning = final.warning { warnings.insert(warning) }
-            let resolved = snapshot.addresses.merging(final.addresses, uniquingKeysWith: { _, latest in latest })
+            let resolved = snapshot.merging(final.addresses, uniquingKeysWith: { _, latest in latest })
             devices = devices.map { enrich($0, neighbors: resolved, local: local) }
         }
         devices.sort { (try? IPv4($0.ip)) ?? IPv4(value: 0) < (try? IPv4($1.ip)) ?? IPv4(value: 0) }
